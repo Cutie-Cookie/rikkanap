@@ -86,24 +86,8 @@ object PromptDebugCache {
         return limit
     }
 
-    // Exclude media URLs, metadata, timestamps and object/debug representations from text estimates.
-    private fun textualPayload(part: UIMessagePart): String = when (part) {
-        is UIMessagePart.Text -> part.text
-        is UIMessagePart.Reasoning -> part.reasoning
-        is UIMessagePart.ToolCall -> part.arguments
-        is UIMessagePart.ToolResult -> part.content.toString() + part.arguments.toString()
-        is UIMessagePart.ServerTool -> listOfNotNull(part.input?.toString(), part.output?.toString()).joinToString(" ")
-        is UIMessagePart.Tool -> part.input + part.output.joinToString(" ") { textualPayload(it) }
-        is UIMessagePart.Notice -> part.title + " " + part.text
-        is UIMessagePart.Document -> part.fileName + " " + part.mime
-        is UIMessagePart.Image, is UIMessagePart.Video, is UIMessagePart.Audio -> ""
-        UIMessagePart.Search -> ""
-    }
-
-    private fun estimateTokens(messages: List<UIMessage>): Int {
-        val characters = messages.sumOf { message -> message.parts.sumOf { textualPayload(it).length } }
-        return if (characters == 0) 0 else (characters + 3) / 4 + messages.size * 3
-    }
+    private fun contentPartCount(messages: List<UIMessage>): Int =
+        messages.sumOf { message -> message.parts.size }
 
     private fun nonTextPartCount(messages: List<UIMessage>): Int = messages.sumOf { message ->
         message.parts.count { it is UIMessagePart.Image || it is UIMessagePart.Video || it is UIMessagePart.Audio || it is UIMessagePart.Document }
@@ -146,8 +130,8 @@ object PromptDebugCache {
         if (previous == null) {
             return """
                 <section class="diagnostic info">
-                  <div class="diag-title">Waiting for a comparison</div>
-                  <p>This is the first captured request for this conversation. Send another message and inspect again to compare the shared prefix.</p>
+                  <div class="diag-title">Latest prepared request</div>
+                  <p>This is the first request captured for this conversation. The message list below shows the app-level content prepared for the provider.</p>
                 </section>
             """.trimIndent()
         }
@@ -155,43 +139,28 @@ object PromptDebugCache {
         val old = previous.messages
         val now = current.messages
         val common = commonPrefixCount(old, now)
-        val prefixTokens = estimateTokens(now.take(common))
-        val totalTokens = estimateTokens(now)
-        val percent = if (totalTokens > 0) (prefixTokens * 100 / totalTokens).coerceIn(0, 100) else 0
-
         val detail = when {
-            common >= old.size && now.size >= old.size ->
-                """<section class="diagnostic good"><div class="diag-title">Stable prefix</div><p>The previous request’s messages are preserved in the same order. New content follows them. This is a message-level comparison, not confirmation of a provider cache hit.</p></section>"""
-            common < old.size && common < now.size && old[common].role == now[common].role -> {
+            common == old.size && common == now.size ->
+                """<section class="diagnostic good"><div class="diag-title">Same message sequence</div><p>All \${now.size} messages match the previous captured request. This confirms the local message list is unchanged; it does not measure provider cache usage.</p></section>"""
+            common == old.size && now.size > old.size ->
+                """<section class="diagnostic good"><div class="diag-title">Previous messages retained</div><p>The first \${common} messages match the previous request. \${now.size - common} additional message(s) follow them.</p></section>"""
+            common == now.size && old.size > now.size ->
+                """<section class="diagnostic warn"><div class="diag-title">Request is shorter</div><p>The current request matches the first \${common} messages of the previous request, but \${old.size - now.size} trailing message(s) are no longer present.</p></section>"""
+            common < old.size && common < now.size -> {
                 val oldText = fullText(old[common])
                 val newText = fullText(now[common])
-                if (oldText.isNotBlank() && newText.startsWith(oldText)) {
-                    """<section class="diagnostic warn"><div class="diag-title">Content appended inside a message</div><p>The first changed message is #${common + 1}. Its old text remains at the beginning, but the appended tail and following messages may not reuse the cache.</p><pre>${escapeHtml(newText.take(260))}</pre></section>"""
-                } else {
-                    val diff = firstDiffIndex(oldText, newText)
-                    """<section class="diagnostic bad"><div class="diag-title">Prefix changed at message #${common + 1}</div><p>The first changed message has role ${roleName(now[common].role)}. Its change can invalidate the cached prefix after this point.</p><div class="diff-label">Previous</div><pre>${escapeHtml(diffWindow(oldText, diff))}</pre><div class="diff-label">Current</div><pre>${escapeHtml(diffWindow(newText, diff))}</pre><p class="hint">The marker shows the first differing character. Message-level comparison is approximate; providers cache serialized token prefixes.</p></section>"""
-                }
+                val diff = firstDiffIndex(oldText, newText)
+                """<section class="diagnostic warn"><div class="diag-title">Message sequence changes at #\${common + 1}</div><p>The first \${common} messages match. The next message differs, so the remaining request content is not an unchanged continuation.</p><div class="diff-label">Previous message</div><pre>\${escapeHtml(diffWindow(oldText, diff))}</pre><div class="diff-label">Current message</div><pre>\${escapeHtml(diffWindow(newText, diff))}</pre></section>"""
             }
-            else -> {
-                val moved = (1..8).firstOrNull { shift ->
-                    common + shift < now.size &&
-                        messageSignature(old[common]) == messageSignature(now[common + shift])
-                }
-                if (moved != null) {
-                    """<section class="diagnostic warn"><div class="diag-title">Messages inserted before the prefix</div><p>${moved} message(s) appear before the previous message #${common + 1}. The prefix after that insertion may need to be sent again.</p></section>"""
-                } else {
-                    """<section class="diagnostic warn"><div class="diag-title">Previous context is missing</div><p>The previous message #${common + 1} is no longer at this position. Context truncation, branch switching, or edited history may explain the change.</p></section>"""
-                }
-            }
+            else ->
+                """<section class="diagnostic warn"><div class="diag-title">Request history changed</div><p>The current request no longer begins with the previous request's complete message sequence. Messages may have been inserted, removed, edited, or reordered.</p></section>"""
         }
 
         return """
-            <section class="cache-stats">
-              <div><strong>$common</strong><span>shared messages</span></div>
-              <div><strong>$prefixTokens</strong><span>rough shared text estimate</span></div>
-              <div><strong>$percent%</strong><span>shared text estimate share</span></div>
+            <section class="comparison">
+              <div class="comparison-count"><strong>\$common</strong><span>matching messages at the beginning</span></div>
             </section>
-            $detail
+            \$detail
         """.trimIndent()
     }
 
@@ -214,9 +183,8 @@ object PromptDebugCache {
     private fun buildHtml(current: Snapshot, previous: Snapshot?): String {
         val messages = current.messages
         val common = previous?.let { commonPrefixCount(it.messages, messages) } ?: messages.size
-        val totalChars = messages.sumOf { message -> message.parts.sumOf { textualPayload(it).length } }
         val mediaParts = nonTextPartCount(messages)
-        val totalTokens = estimateTokens(messages)
+        val contentParts = contentPartCount(messages)
         val capturedAt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(current.capturedAtMillis))
         val cards = buildString {
@@ -236,7 +204,6 @@ object PromptDebugCache {
                       <header class="message-head">
                         <span class="role role-${role.lowercase()}">$role</span>
                         <span class="message-index">#${index + 1}</span>
-                        <span class="message-tokens">~${estimateTokens(listOf(message))} tokens</span>
                       </header>
                       ${if (text.isNotBlank()) """<pre class="message-text">${escapeHtml(text)}</pre>""" else """<div class="empty-content">No plain-text body</div>"""}
                       $parts
@@ -268,10 +235,10 @@ object PromptDebugCache {
                 .metric strong { display:block; font-size:18px; letter-spacing:-.4px; overflow-wrap:anywhere; }
                 .metric span { display:block; color:var(--muted); font-size:10px; line-height:1.25; margin-top:3px; }
                 .meta { color:var(--muted); font-size:11px; margin:0 3px 14px; }
-                .cache-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0 0 10px; }
-                .cache-stats div { background:var(--surface2); border-radius:13px; padding:10px; min-width:0; }
-                .cache-stats strong { display:block; font-size:17px; }
-                .cache-stats span { color:var(--muted); font-size:10px; }
+                .comparison { background:var(--surface2); border-radius:13px; padding:11px 13px; margin:0 0 9px; }
+                .comparison-count { display:flex; align-items:baseline; gap:9px; }
+                .comparison-count strong { font-size:18px; }
+                .comparison-count span { color:var(--muted); font-size:11px; }
                 .diagnostic { border-radius:16px; padding:13px 14px; margin:0 0 16px; border:1px solid var(--line); background:var(--surface); }
                 .diagnostic.good { border-color:color-mix(in srgb,var(--green) 45%,var(--line)); }
                 .diagnostic.warn { border-color:color-mix(in srgb,var(--amber) 45%,var(--line)); }
@@ -304,19 +271,19 @@ object PromptDebugCache {
             </head>
             <body>
               <div class="top">
-                <div><h1>Context Inspector</h1><div class="subtitle">Prompt cache diagnostics · latest prepared request</div></div>
+                <div><h1>Context Inspector</h1><div class="subtitle">Prepared provider request · latest captured step</div></div>
                 <div class="model">${escapeHtml(current.modelName)}</div>
               </div>
               <section class="overview">
                 <div class="metric"><strong>${messages.size}</strong><span>messages sent</span></div>
-                <div class="metric"><strong>~${totalTokens}</strong><span>rough text-token estimate</span></div>
-                <div class="metric"><strong>${totalChars}</strong><span>text payload characters</span></div>
+                <div class="metric"><strong>${contentParts}</strong><span>content blocks</span></div>
+                <div class="metric"><strong>${mediaParts}</strong><span>media attachments</span></div>
               </section>
-              <div class="meta">Model ID: ${escapeHtml(current.modelId)} · Captured: ${escapeHtml(capturedAt)} · ${mediaParts} media attachment(s) excluded from text estimate</div>
+              <div class="meta">Model ID: ${escapeHtml(current.modelId)} · Captured: ${escapeHtml(capturedAt)}</div>
               ${diagnostic(current, previous)}
               <div class="section-title"><span>Request messages</span><span>${messages.size} items</span></div>
               $cards
-              <div class="foot">Snapshots stay in memory and are cleared when the app process ends. Text-token figures use a rough character heuristic. Media payloads are counted separately and excluded from that estimate. This screen cannot confirm provider-side cache hits or exact serialized tokens.</div>
+              <div class="foot">This shows the app-level message list prepared for the provider. Provider adapters may still transform it before sending. Media payload bytes are not displayed here. Snapshots stay in memory and are cleared when the app process ends.</div>
             </body>
             </html>
         """.trimIndent()
