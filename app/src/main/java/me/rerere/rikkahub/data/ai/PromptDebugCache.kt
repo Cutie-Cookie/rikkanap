@@ -141,16 +141,16 @@ object PromptDebugCache {
         val common = commonPrefixCount(old, now)
         val detail = when {
             common == old.size && common == now.size ->
-                """<section class="diagnostic good"><div class="diag-title">Same message sequence</div><p>All \${now.size} messages match the previous captured request. This confirms the local message list is unchanged; it does not measure provider cache usage.</p></section>"""
+                """<section class="diagnostic good"><div class="diag-title">Same message sequence</div><p>All ${now.size} messages match the previous captured request. This confirms the local message list is unchanged; it does not measure provider cache usage.</p></section>"""
             common == old.size && now.size > old.size ->
-                """<section class="diagnostic good"><div class="diag-title">Previous messages retained</div><p>The first \${common} messages match the previous request. \${now.size - common} additional message(s) follow them.</p></section>"""
+                """<section class="diagnostic good"><div class="diag-title">Previous messages retained</div><p>The first ${common} messages match the previous request. ${now.size - common} additional message(s) follow them.</p></section>"""
             common == now.size && old.size > now.size ->
-                """<section class="diagnostic warn"><div class="diag-title">Request is shorter</div><p>The current request matches the first \${common} messages of the previous request, but \${old.size - now.size} trailing message(s) are no longer present.</p></section>"""
+                """<section class="diagnostic warn"><div class="diag-title">Request is shorter</div><p>The current request matches the first ${common} messages of the previous request, but ${old.size - now.size} trailing message(s) are no longer present.</p></section>"""
             common < old.size && common < now.size -> {
                 val oldText = fullText(old[common])
                 val newText = fullText(now[common])
                 val diff = firstDiffIndex(oldText, newText)
-                """<section class="diagnostic warn"><div class="diag-title">Message sequence changes at #\${common + 1}</div><p>The first \${common} messages match. The next message differs, so the remaining request content is not an unchanged continuation.</p><div class="diff-label">Previous message</div><pre>\${escapeHtml(diffWindow(oldText, diff))}</pre><div class="diff-label">Current message</div><pre>\${escapeHtml(diffWindow(newText, diff))}</pre></section>"""
+                """<section class="diagnostic warn"><div class="diag-title">Message sequence changes at #${common + 1}</div><p>The first ${common} messages match. The next message differs, so the remaining request content is not an unchanged continuation.</p><div class="diff-label">Previous message</div><pre>${escapeHtml(diffWindow(oldText, diff))}</pre><div class="diff-label">Current message</div><pre>${escapeHtml(diffWindow(newText, diff))}</pre></section>"""
             }
             else ->
                 """<section class="diagnostic warn"><div class="diag-title">Request history changed</div><p>The current request no longer begins with the previous request's complete message sequence. Messages may have been inserted, removed, edited, or reordered.</p></section>"""
@@ -158,9 +158,9 @@ object PromptDebugCache {
 
         return """
             <section class="comparison">
-              <div class="comparison-count"><strong>\$common</strong><span>matching messages at the beginning</span></div>
+              <div class="comparison-count"><strong>$common</strong><span>matching messages at the beginning</span></div>
             </section>
-            \$detail
+            $detail
         """.trimIndent()
     }
 
