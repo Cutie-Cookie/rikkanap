@@ -147,10 +147,19 @@ object PromptDebugCache {
             common == now.size && old.size > now.size ->
                 """<section class="diagnostic warn"><div class="diag-title">Request is shorter</div><p>The current request matches the first ${common} messages of the previous request, but ${old.size - now.size} trailing message(s) are no longer present.</p></section>"""
             common < old.size && common < now.size -> {
-                val oldText = fullText(old[common])
-                val newText = fullText(now[common])
-                val diff = firstDiffIndex(oldText, newText)
-                """<section class="diagnostic warn"><div class="diag-title">Message sequence changes at #${common + 1}</div><p>The first ${common} messages match. The next message differs, so the remaining request content is not an unchanged continuation.</p><div class="diff-label">Previous message</div><pre>${escapeHtml(diffWindow(oldText, diff))}</pre><div class="diff-label">Current message</div><pre>${escapeHtml(diffWindow(newText, diff))}</pre></section>"""
+                val oldMessage = old[common]
+                val newMessage = now[common]
+                val isLastUserEdit = common == old.lastIndex && common == now.lastIndex &&
+                    oldMessage.role == MessageRole.USER && newMessage.role == MessageRole.USER
+                val oldContent = structuredMessage(oldMessage)
+                val newContent = structuredMessage(newMessage)
+                val diff = firstDiffIndex(oldContent, newContent)
+                val heading = if (isLastUserEdit) "Latest user message edited" else "Message sequence diverges at #${common + 1}"
+                val explanation = if (isLastUserEdit)
+                    "The most recent user message differs between captures. This is an edit to the latest prompt, not a change to earlier conversation history."
+                else
+                    "The first ${common} messages match. The next message differs; the structured comparison below includes text and non-text parts such as tool calls and results."
+                """<section class="diagnostic warn"><div class="diag-title">${heading}</div><p>${explanation}</p><div class="diff-label">Previous message · structured content</div><pre>${escapeHtml(diffWindow(oldContent, diff))}</pre><div class="diff-label">Current message · structured content</div><pre>${escapeHtml(diffWindow(newContent, diff))}</pre></section>"""
             }
             else ->
                 """<section class="diagnostic warn"><div class="diag-title">Request history changed</div><p>The current request no longer begins with the previous request's complete message sequence. Messages may have been inserted, removed, edited, or reordered.</p></section>"""
