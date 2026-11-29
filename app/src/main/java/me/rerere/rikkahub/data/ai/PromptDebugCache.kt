@@ -86,6 +86,28 @@ object PromptDebugCache {
         return limit
     }
 
+    private fun structuredMessage(message: UIMessage): String = buildString {
+        append(message.role.name).append("\\n")
+        message.parts.forEach { part ->
+            append(structuredMessagePart(part)).append("\\n")
+        }
+    }
+
+    private fun structuredMessagePart(part: UIMessagePart): String = when (part) {
+        is UIMessagePart.Text -> "Text: ${part.text}"
+        is UIMessagePart.Reasoning -> "Reasoning: ${part.reasoning}"
+        is UIMessagePart.ToolCall -> "Tool call · ${part.toolName}: ${part.arguments}"
+        is UIMessagePart.ToolResult -> "Tool result: ${part.content}"
+        is UIMessagePart.ServerTool -> "Server tool · ${part.toolName} · ${part.status}: ${part.input} / ${part.output}"
+        is UIMessagePart.Tool -> "Tool · ${part.toolName}: ${part.input} / ${part.output.joinToString { structuredMessagePart(it) }}"
+        is UIMessagePart.Notice -> "Notice · ${part.title}: ${part.text}"
+        is UIMessagePart.Image -> "Image attachment: ${part.url}"
+        is UIMessagePart.Video -> "Video attachment: ${part.url}"
+        is UIMessagePart.Audio -> "Audio attachment: ${part.url}"
+        is UIMessagePart.Document -> "Document · ${part.fileName} · ${part.mime}: ${part.url}"
+        UIMessagePart.Search -> "Search marker"
+    }
+
     private fun contentPartCount(messages: List<UIMessage>): Int =
         messages.sumOf { message -> message.parts.size }
 
