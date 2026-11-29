@@ -139,7 +139,17 @@ object PromptDebugCache {
         val old = previous.messages
         val now = current.messages
         val common = commonPrefixCount(old, now)
+        val trailingAssistantUpdated = old.isNotEmpty() && now.isNotEmpty() &&
+            old.lastIndex == now.lastIndex && old.last().role == MessageRole.ASSISTANT &&
+            now.last().role == MessageRole.ASSISTANT &&
+            messageSignature(old.last()) != messageSignature(now.last())
         val detail = when {
+            trailingAssistantUpdated -> {
+                val oldContent = structuredMessage(old.last())
+                val newContent = structuredMessage(now.last())
+                val diff = firstDiffIndex(oldContent, newContent)
+                """<section class="diagnostic info"><div class="diag-title">Latest assistant turn updated</div><p>The earlier message sequence is retained. The final assistant turn is evolving (for example, text, reasoning, or tool-call parts may be added or updated), so this is shown separately from a history divergence.</p><div class="diff-label">Previous assistant turn</div><pre>${escapeHtml(diffWindow(oldContent, diff))}</pre><div class="diff-label">Current assistant turn</div><pre>${escapeHtml(diffWindow(newContent, diff))}</pre></section>"""
+            }
             common == old.size && common == now.size ->
                 """<section class="diagnostic good"><div class="diag-title">Same message sequence</div><p>All ${now.size} messages match the previous captured request. This confirms the local message list is unchanged; it does not measure provider cache usage.</p></section>"""
             common == old.size && now.size > old.size ->
