@@ -138,6 +138,7 @@ object PromptDebugCache {
                 .search-result-preview { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
                 mark { background:#f5d66b; color:#302600; border-radius:3px; padding:0 2px; }
                 .search-status { color:var(--muted); font-size:11px; margin:7px 2px 0; }
+                .search-empty { color:var(--muted); font-size:12px; padding:12px; border:1px dashed var(--line); border-radius:12px; }
                 .section-title { font-size:13px; font-weight:700; margin:18px 2px 9px; display:flex; justify-content:space-between; }
                 .message { background:var(--surface); border:1px solid var(--line); border-radius:15px; overflow:hidden; margin-bottom:9px; scroll-margin-top:12px; }
                 .message.search-target { outline:2px solid var(--accent); outline-offset:2px; }
@@ -191,11 +192,17 @@ object PromptDebugCache {
                     }
                     const needle = query.toLocaleLowerCase();
                     const matches = messages.map((message, index) => {
-                      const text = message.innerText || message.textContent || '';
+                      const text = message.textContent || '';
                       const position = text.toLocaleLowerCase().indexOf(needle);
                       return position < 0 ? null : { message, index, text, position };
                     }).filter(Boolean);
                     status.textContent = matches.length + (matches.length === 1 ? ' message found' : ' messages found');
+                    if (!matches.length) {
+                      const empty = document.createElement('div');
+                      empty.className = 'search-empty';
+                      empty.textContent = 'No messages contain “' + query + '”.';
+                      results.appendChild(empty);
+                    }
                     matches.forEach(match => {
                       const start = Math.max(0, match.position - 65);
                       const end = Math.min(match.text.length, match.position + query.length + 95);
