@@ -8,9 +8,7 @@ import java.util.Date
 import kotlin.uuid.Uuid
 
 /**
- * Keeps the latest two prepared provider requests per conversation so the chat drawer can
- * explain where a stable prompt-cache prefix diverged.
- *
+ * Keeps the latest prepared provider request per conversation for the Context Inspector.
  * This is a local diagnostic snapshot, not a capture of the provider's serialized HTTP body.
  */
 object PromptDebugCache {
@@ -21,14 +19,9 @@ object PromptDebugCache {
         val capturedAtMillis: Long,
     )
 
-    private data class Entry(
-        val current: Snapshot,
-        val previous: Snapshot?,
-    )
-
     private const val MAX_ENTRIES = 8
-    private val cache = object : LinkedHashMap<String, Entry>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>): Boolean =
+    private val cache = object : LinkedHashMap<String, Snapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>): Boolean =
             size > MAX_ENTRIES
     }
 
@@ -41,71 +34,13 @@ object PromptDebugCache {
         if (messages.isEmpty()) return
         synchronized(cache) {
             val key = conversationId.toString()
-            val previous = cache[key]?.current
-            cache[key] = Entry(
-                current = Snapshot(messages.toList(), modelName, modelId, System.currentTimeMillis()),
-                previous = previous,
-            )
+            cache[key] = Snapshot(messages.toList(), modelName, modelId, System.currentTimeMillis())
         }
     }
 
     fun get(conversationId: Uuid): String? {
         val entry = synchronized(cache) { cache[conversationId.toString()] } ?: return null
-        return buildHtml(entry.current, entry.previous)
-    }
-
-    private fun partSignature(part: UIMessagePart): String = when (part) {
-        is UIMessagePart.Text -> "text:${part.text}"
-        is UIMessagePart.Image -> "image:${part.url}"
-        is UIMessagePart.Video -> "video:${part.url}"
-        is UIMessagePart.Audio -> "audio:${part.url}"
-        is UIMessagePart.Document -> "document:${part.url}:${part.fileName}:${part.mime}"
-        is UIMessagePart.Reasoning -> "reasoning:${part.reasoning}"
-        is UIMessagePart.ToolCall -> "tool-call:${part.toolCallId}:${part.toolName}:${part.arguments}"
-        is UIMessagePart.ToolResult -> "tool-result:${part.toolCallId}:${part.content}:${part.arguments}"
-        is UIMessagePart.ServerTool -> "server-tool:${part.toolCallId}:${part.toolName}:${part.input}:${part.output}:${part.status}"
-        is UIMessagePart.Tool -> "tool:${part.toolCallId}:${part.toolName}:${part.input}:${part.output.joinToString { partSignature(it) }}"
-        is UIMessagePart.Notice -> "notice:${part.title}:${part.text}"
-        UIMessagePart.Search -> "search"
-    }
-
-    private fun messageSignature(message: UIMessage): String = buildString {
-        append(message.role.name)
-        append(31.toChar())
-        message.parts.forEach { part ->
-            append(partSignature(part))
-            append(30.toChar())
-        }
-    }
-
-    private fun commonPrefixCount(previous: List<UIMessage>, current: List<UIMessage>): Int {
-        val limit = minOf(previous.size, current.size)
-        for (index in 0 until limit) {
-            if (messageSignature(previous[index]) != messageSignature(current[index])) return index
-        }
-        return limit
-    }
-
-    private fun structuredMessage(message: UIMessage): String = buildString {
-        append(message.role.name).append("\\n")
-        message.parts.forEach { part ->
-            append(structuredMessagePart(part)).append("\\n")
-        }
-    }
-
-    private fun structuredMessagePart(part: UIMessagePart): String = when (part) {
-        is UIMessagePart.Text -> "Text: ${part.text}"
-        is UIMessagePart.Reasoning -> "Reasoning: ${part.reasoning}"
-        is UIMessagePart.ToolCall -> "Tool call · ${part.toolName}: ${part.arguments}"
-        is UIMessagePart.ToolResult -> "Tool result: ${part.content}"
-        is UIMessagePart.ServerTool -> "Server tool · ${part.toolName} · ${part.status}: ${part.input} / ${part.output}"
-        is UIMessagePart.Tool -> "Tool · ${part.toolName}: ${part.input} / ${part.output.joinToString { structuredMessagePart(it) }}"
-        is UIMessagePart.Notice -> "Notice · ${part.title}: ${part.text}"
-        is UIMessagePart.Image -> "Image attachment: ${part.url}"
-        is UIMessagePart.Video -> "Video attachment: ${part.url}"
-        is UIMessagePart.Audio -> "Audio attachment: ${part.url}"
-        is UIMessagePart.Document -> "Document · ${part.fileName} · ${part.mime}: ${part.url}"
-        UIMessagePart.Search -> "Search marker"
+        return buildHtml(entry)
     }
 
     private fun contentPartCount(messages: List<UIMessage>): Int =
@@ -113,25 +48,6 @@ object PromptDebugCache {
 
     private fun nonTextPartCount(messages: List<UIMessage>): Int = messages.sumOf { message ->
         message.parts.count { it is UIMessagePart.Image || it is UIMessagePart.Video || it is UIMessagePart.Audio || it is UIMessagePart.Document }
-    }
-
-    private fun fullText(message: UIMessage): String =
-        message.parts.filterIsInstance<UIMessagePart.Text>()
-            .joinToString("\n") { it.text }
-            .ifBlank { "(no text content)" }
-
-    private fun firstDiffIndex(old: String, new: String): Int {
-        val limit = minOf(old.length, new.length)
-        for (index in 0 until limit) if (old[index] != new[index]) return index
-        return limit
-    }
-
-    private fun diffWindow(value: String, index: Int): String {
-        if (value.isBlank()) return "(empty)"
-        val start = (index - 52).coerceAtLeast(0)
-        val end = (index + 112).coerceAtMost(value.length)
-        return (if (start > 0) "…" else "") + value.substring(start, index.coerceIn(start, end)) +
-            "▶" + value.substring(index.coerceIn(start, end), end) + (if (end < value.length) "…" else "")
     }
 
     private fun escapeHtml(value: String): String = value
@@ -146,63 +62,6 @@ object PromptDebugCache {
         MessageRole.USER -> "User"
         MessageRole.ASSISTANT -> "Assistant"
         else -> "Tool"
-    }
-
-    private fun diagnostic(current: Snapshot, previous: Snapshot?): String {
-        if (previous == null) {
-            return """
-                <section class="diagnostic info">
-                  <div class="diag-title">Latest prepared request</div>
-                  <p>This is the first request captured for this conversation. The message list below shows the app-level content prepared for the provider.</p>
-                </section>
-            """.trimIndent()
-        }
-
-        val old = previous.messages
-        val now = current.messages
-        val common = commonPrefixCount(old, now)
-        val trailingAssistantUpdated = old.isNotEmpty() && now.isNotEmpty() &&
-            old.lastIndex == now.lastIndex && old.last().role == MessageRole.ASSISTANT &&
-            now.last().role == MessageRole.ASSISTANT &&
-            messageSignature(old.last()) != messageSignature(now.last())
-        val detail = when {
-            trailingAssistantUpdated -> {
-                val oldContent = structuredMessage(old.last())
-                val newContent = structuredMessage(now.last())
-                val diff = firstDiffIndex(oldContent, newContent)
-                """<section class="diagnostic info"><div class="diag-title">Latest assistant turn updated</div><p>The earlier message sequence is retained. The final assistant turn is evolving (for example, text, reasoning, or tool-call parts may be added or updated), so this is shown separately from a history divergence.</p><div class="diff-label">Previous assistant turn</div><pre>${escapeHtml(diffWindow(oldContent, diff))}</pre><div class="diff-label">Current assistant turn</div><pre>${escapeHtml(diffWindow(newContent, diff))}</pre></section>"""
-            }
-            common == old.size && common == now.size ->
-                """<section class="diagnostic good"><div class="diag-title">Same message sequence</div><p>All ${now.size} messages match the previous captured request. This confirms the local message list is unchanged; it does not measure provider cache usage.</p></section>"""
-            common == old.size && now.size > old.size ->
-                """<section class="diagnostic good"><div class="diag-title">Previous messages retained</div><p>The first ${common} messages match the previous request. ${now.size - common} additional message(s) follow them.</p></section>"""
-            common == now.size && old.size > now.size ->
-                """<section class="diagnostic warn"><div class="diag-title">Request is shorter</div><p>The current request matches the first ${common} messages of the previous request, but ${old.size - now.size} trailing message(s) are no longer present.</p></section>"""
-            common < old.size && common < now.size -> {
-                val oldMessage = old[common]
-                val newMessage = now[common]
-                val isLastUserEdit = common == old.lastIndex && common == now.lastIndex &&
-                    oldMessage.role == MessageRole.USER && newMessage.role == MessageRole.USER
-                val oldContent = structuredMessage(oldMessage)
-                val newContent = structuredMessage(newMessage)
-                val diff = firstDiffIndex(oldContent, newContent)
-                val heading = if (isLastUserEdit) "Latest user message edited" else "Message sequence diverges at #${common + 1}"
-                val explanation = if (isLastUserEdit)
-                    "The most recent user message differs between captures. This is an edit to the latest prompt, not a change to earlier conversation history."
-                else
-                    "The first ${common} messages match. The next message differs; the structured comparison below includes text and non-text parts such as tool calls and results."
-                """<section class="diagnostic warn"><div class="diag-title">${heading}</div><p>${explanation}</p><div class="diff-label">Previous message · structured content</div><pre>${escapeHtml(diffWindow(oldContent, diff))}</pre><div class="diff-label">Current message · structured content</div><pre>${escapeHtml(diffWindow(newContent, diff))}</pre></section>"""
-            }
-            else ->
-                """<section class="diagnostic warn"><div class="diag-title">Request history changed</div><p>The current request no longer begins with the previous request's complete message sequence. Messages may have been inserted, removed, edited, or reordered.</p></section>"""
-        }
-
-        return """
-            <section class="comparison">
-              <div class="comparison-count"><strong>$common</strong><span>matching messages at the beginning</span></div>
-            </section>
-            $detail
-        """.trimIndent()
     }
 
     private fun renderPart(part: UIMessagePart): String = when (part) {
@@ -221,9 +80,8 @@ object PromptDebugCache {
         UIMessagePart.Search -> """<div class="part attachment"><span>Search marker</span></div>"""
     }
 
-    private fun buildHtml(current: Snapshot, previous: Snapshot?): String {
+    private fun buildHtml(current: Snapshot): String {
         val messages = current.messages
-        val common = previous?.let { commonPrefixCount(it.messages, messages) } ?: messages.size
         val mediaParts = nonTextPartCount(messages)
         val contentParts = contentPartCount(messages)
         val capturedAt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
@@ -231,17 +89,12 @@ object PromptDebugCache {
         val cards = buildString {
             messages.forEachIndexed { index, message ->
                 val role = roleName(message.role)
-                val status = when {
-                    previous == null -> "uncompared"
-                    index < common -> "stable"
-                    else -> "changed"
-                }
                 val text = message.parts.filterIsInstance<UIMessagePart.Text>()
                     .joinToString("\n") { it.text }
                 val parts = message.parts.joinToString("") { renderPart(it) }
                 append(
                     """
-                    <article class="message $status">
+                    <article class="message" id="message-${index + 1}">
                       <header class="message-head">
                         <span class="role role-${role.lowercase()}">$role</span>
                         <span class="message-index">#${index + 1}</span>
@@ -276,23 +129,18 @@ object PromptDebugCache {
                 .metric strong { display:block; font-size:18px; letter-spacing:-.4px; overflow-wrap:anywhere; }
                 .metric span { display:block; color:var(--muted); font-size:10px; line-height:1.25; margin-top:3px; }
                 .meta { color:var(--muted); font-size:11px; margin:0 3px 14px; }
-                .comparison { background:var(--surface2); border-radius:13px; padding:11px 13px; margin:0 0 9px; }
-                .comparison-count { display:flex; align-items:baseline; gap:9px; }
-                .comparison-count strong { font-size:18px; }
-                .comparison-count span { color:var(--muted); font-size:11px; }
-                .diagnostic { border-radius:16px; padding:13px 14px; margin:0 0 16px; border:1px solid var(--line); background:var(--surface); }
-                .diagnostic.good { border-color:color-mix(in srgb,var(--green) 45%,var(--line)); }
-                .diagnostic.warn { border-color:color-mix(in srgb,var(--amber) 45%,var(--line)); }
-                .diagnostic.bad { border-color:color-mix(in srgb,var(--red) 45%,var(--line)); }
-                .diagnostic.info { border-color:color-mix(in srgb,var(--accent) 45%,var(--line)); }
-                .diag-title { font-size:14px; font-weight:700; margin-bottom:4px; }
-                p { margin:4px 0; color:var(--muted); font-size:12px; }
-                .hint { font-size:11px; }
+                .search { margin:0 0 16px; }
+                .search input { width:100%; border:1px solid var(--line); border-radius:13px; padding:13px 14px; background:var(--surface); color:var(--text); font:inherit; outline:none; }
+                .search input:focus { border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent); }
+                .search-results { display:grid; gap:7px; margin-top:8px; }
+                .search-result { width:100%; text-align:left; border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:var(--surface); color:var(--text); cursor:pointer; }
+                .search-result-head { display:flex; justify-content:space-between; gap:8px; margin-bottom:4px; font-size:11px; font-weight:700; }
+                .search-result-preview { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+                mark { background:#f5d66b; color:#302600; border-radius:3px; padding:0 2px; }
+                .search-status { color:var(--muted); font-size:11px; margin:7px 2px 0; }
                 .section-title { font-size:13px; font-weight:700; margin:18px 2px 9px; display:flex; justify-content:space-between; }
-                .message { background:var(--surface); border:1px solid var(--line); border-radius:15px; overflow:hidden; margin-bottom:9px; }
-                .message.stable { border-left:3px solid var(--green); }
-                .message.changed { border-left:3px solid var(--red); }
-                .message.uncompared { border-left:3px solid var(--line); }
+                .message { background:var(--surface); border:1px solid var(--line); border-radius:15px; overflow:hidden; margin-bottom:9px; scroll-margin-top:12px; }
+                .message.search-target { outline:2px solid var(--accent); outline-offset:2px; }
                 .message-head { display:flex; align-items:center; flex-wrap:wrap; gap:7px; padding:10px 12px; background:var(--surface2); }
                 .role { font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.6px; }
                 .role-system { color:var(--amber); } .role-user { color:#4288d8; } .role-assistant { color:var(--green); } .role-tool { color:var(--accent); }
@@ -306,7 +154,6 @@ object PromptDebugCache {
                 .part { border-top:1px solid var(--line); }
                 .part summary { cursor:pointer; padding:9px 12px; color:var(--muted); font-size:11px; font-weight:600; }
                 .part pre { padding:0 12px 12px; color:var(--muted); }
-                .diff-label { color:var(--muted); font-size:10px; text-transform:uppercase; font-weight:700; margin-top:8px; }
                 .foot { color:var(--muted); font-size:10px; text-align:center; padding:16px 8px 0; }
               </style>
             </head>
@@ -321,9 +168,58 @@ object PromptDebugCache {
                 <div class="metric"><strong>${mediaParts}</strong><span>media attachments</span></div>
               </section>
               <div class="meta">Model ID: ${escapeHtml(current.modelId)} · Captured: ${escapeHtml(capturedAt)}</div>
-              ${diagnostic(current, previous)}
-              <div class="section-title"><span>Request messages</span><span>${messages.size} items</span></div>
+              <div class="search">
+                <input id="message-search" type="search" placeholder="Search text in messages…" autocomplete="off" aria-label="Search text in messages">
+                <div id="search-status" class="search-status">Search across message content, including tool details</div>
+                <div id="search-results" class="search-results" aria-live="polite"></div>
+              </div>
+              <div class="section-title"><span>Request messages</span></div>
               $cards
+              <script>
+                (function () {
+                  const input = document.getElementById('message-search');
+                  const results = document.getElementById('search-results');
+                  const status = document.getElementById('search-status');
+                  const messages = Array.from(document.querySelectorAll('.message'));
+                  const escapeHtml = value => value.replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+                  input.addEventListener('input', () => {
+                    const query = input.value.trim();
+                    results.innerHTML = '';
+                    if (!query) {
+                      status.textContent = 'Search across message content, including tool details';
+                      return;
+                    }
+                    const needle = query.toLocaleLowerCase();
+                    const matches = messages.map((message, index) => {
+                      const text = message.innerText || message.textContent || '';
+                      const position = text.toLocaleLowerCase().indexOf(needle);
+                      return position < 0 ? null : { message, index, text, position };
+                    }).filter(Boolean);
+                    status.textContent = matches.length + (matches.length === 1 ? ' message found' : ' messages found');
+                    matches.forEach(match => {
+                      const start = Math.max(0, match.position - 65);
+                      const end = Math.min(match.text.length, match.position + query.length + 95);
+                      const before = (start ? '…' : '') + match.text.slice(start, match.position);
+                      const hit = match.text.slice(match.position, match.position + query.length);
+                      const after = match.text.slice(match.position + query.length, end) + (end < match.text.length ? '…' : '');
+                      const button = document.createElement('button');
+                      button.type = 'button';
+                      button.className = 'search-result';
+                      button.innerHTML = '<div class="search-result-head"><span>' +
+                        escapeHtml(match.message.querySelector('.role')?.textContent || 'Message') +
+                        '</span><span>Message #' + (match.index + 1) + '</span></div>' +
+                        '<div class="search-result-preview">' + escapeHtml(before) + '<mark>' +
+                        escapeHtml(hit) + '</mark>' + escapeHtml(after) + '</div>';
+                      button.addEventListener('click', () => {
+                        match.message.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        match.message.classList.add('search-target');
+                        setTimeout(() => match.message.classList.remove('search-target'), 1400);
+                      });
+                      results.appendChild(button);
+                    });
+                  });
+                })();
+              </script>
               <div class="foot">This shows the app-level message list prepared for the provider. Provider adapters may still transform it before sending. Media payload bytes are not displayed here. Snapshots stay in memory and are cleared when the app process ends.</div>
             </body>
             </html>
