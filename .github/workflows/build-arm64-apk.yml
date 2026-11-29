@@ -1,9 +1,12 @@
 name: Build ARM64 APK
+# Context Inspector test builds are produced from both the comparison baseline and search redesign.
 
 on:
   push:
     branches:
       - master
+      - feature/context-inspector
+      - feature/context-inspector-search
     paths:
       - '.github/workflows/build-arm64-apk.yml'
       - 'app/build.gradle.kts'
